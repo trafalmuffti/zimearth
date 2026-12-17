@@ -1,0 +1,60 @@
+name: Build Windows executable
+
+# Builds dist/LivingWorlds.exe on a Windows runner and commits it back.
+# The exe is ~85 MB of binary, far too large for ordinary file-upload
+# routes, so it is produced and committed by Actions instead.
+# The dist/ path is deliberately NOT in the push paths below, so the
+# workflow's own commit of the exe does not retrigger it.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Update dist/LivingWorlds.exe
+        shell: pwsh
+        run: |
+          Copy-Item target/release/living_worlds.exe dist/LivingWorlds.exe -Force
+          Get-Item dist/LivingWorlds.exe | Select-Object Name, Length
+
+      - name: Commit the updated executable
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/LivingWorlds.exe
+          $changed = git status --porcelain dist/LivingWorlds.exe
+          if ($changed) {
+            git commit -m "Update dist/LivingWorlds.exe (built from ${{ github.sha }})"
+            git push
+          } else {
+            Write-Host "Executable unchanged; nothing to commit."
+          }
