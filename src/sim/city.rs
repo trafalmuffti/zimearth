@@ -172,6 +172,14 @@ pub struct City {
     pub wealth_parts: [f32; 6],
     pub wealth_hist: Vec<f32>,
     pub yields: Yields,
+    /// Per-city technology levels (0–10), one per knowledge field
+    /// (super::civ::F_WAR, F_RESEARCH, F_PHILOSOPHY_LAW, F_MEDICINE).
+    /// Knowing a technology is a civilization-level fact; a city only gets
+    /// its benefit as its local level climbs toward the civilization's
+    /// field ceiling, at a speed set by the intelligentsia budget, the
+    /// size of the intelligentsia, and local buildings (Library, Hospital…).
+    /// Frontier and captured cities lag the capital — deliberately.
+    pub tech_levels: [f32; 4],
     pub culture: f32,
     pub faith_acc: f32,
     pub religion: Option<usize>,
@@ -283,8 +291,46 @@ impl City {
         }
         h
     }
+    pub fn tech_level(&self, field: usize) -> f32 {
+        self.tech_levels[field]
+    }
+    /// How far local buildings let this city run ahead of its civilization's
+    /// field ceiling (a university town can out-research the realm average).
+    pub fn local_tech_bonus(&self, field: usize) -> f32 {
+        match field {
+            super::civ::F_WAR => {
+                (if self.has("Walls") { 0.5 } else { 0.0 })
+                    + (if self.has("Castle") { 1.0 } else { 0.0 })
+                    + (if self.has("Workshop") { 0.3 } else { 0.0 })
+            }
+            super::civ::F_RESEARCH => {
+                (if self.has("Library") { 0.7 } else { 0.0 })
+                    + (if self.has("University") { 1.2 } else { 0.0 })
+                    + (if self.has("Research Lab") { 1.5 } else { 0.0 })
+            }
+            super::civ::F_PHILOSOPHY_LAW => {
+                (if self.has("Monument") { 0.4 } else { 0.0 })
+                    + (if self.has("Temple") { 0.4 } else { 0.0 })
+                    + (if self.has("Library") { 0.3 } else { 0.0 })
+                    + (if self.has("Bank") { 0.3 } else { 0.0 })
+            }
+            _ => {
+                // Medicine
+                (if self.has("Aqueduct") { 0.7 } else { 0.0 })
+                    + (if self.has("Hospital") { 1.2 } else { 0.0 })
+                    + (if self.has("Granary") { 0.2 } else { 0.0 })
+            }
+        }
+    }
+    /// Mean local tech level, for compact display.
+    pub fn tech_overall(&self) -> f32 {
+        self.tech_levels.iter().sum::<f32>() / self.tech_levels.len() as f32
+    }
     pub fn defense(&self, civ_tier: f32) -> f32 {
         let mut d = 4.0 + self.pop * 0.8;
+        // local War level: drill, fortification craft and weapons actually
+        // present in *this* city, not merely known somewhere in the realm
+        d += self.tech_levels[super::civ::F_WAR] * 0.7;
         if self.has("Walls") {
             d += 8.0;
         }

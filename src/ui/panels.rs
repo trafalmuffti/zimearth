@@ -383,6 +383,9 @@ fn city_panel(ui: &mut Ui, sim: &mut Sim, v: &mut View) {
         row("Food stores", format!("{:.0}", c.food_store));
         row("Health", format!("{:.0}", c.health));
         row("Stability", format!("{:.0}", c.stability));
+        row("Tech levels", format!("War {:.1} · Research {:.1}", c.tech_levels[F_WAR], c.tech_levels[F_RESEARCH]));
+        row("", format!("Phil & Law {:.1} · Medicine {:.1} (overall {:.1}/10)", c.tech_levels[F_PHILOSOPHY_LAW], c.tech_levels[F_MEDICINE], c.tech_overall()));
+        row("Tech ceilings", format!("War {:.1} · Research {:.1} · Phil & Law {:.1} · Medicine {:.1}", civ.field_ceiling(F_WAR), civ.field_ceiling(F_RESEARCH), civ.field_ceiling(F_PHILOSOPHY_LAW), civ.field_ceiling(F_MEDICINE)));
         row("Maintenance backlog", format!("{:.0}{}", c.backlog, if c.backlog > 30.0 { " ⚠" } else { "" }));
         row("Governor", format!("{} (competence {:.0}%, corruption {:.0}%)", c.governor.name, c.governor.competence * 100.0, c.governor.corruption * 100.0));
         row("Garrison", format!("{:.0}  defense {:.0}", c.garrison, c.defense(civ.military_tier())));
@@ -510,6 +513,12 @@ fn civ_panel(ui: &mut Ui, sim: &mut Sim, v: &mut View) {
         row("Strategy", civ.strategy.name().into());
         row("Researching", civ.research.map(|k| format!("{} ({:.0}){}", TECHS[k].name, civ.research_progress, if civ.eureka[k] { " ★eureka" } else { "" })).unwrap_or("—".into()));
         row("Civics", civ.civic_research.map(|k| CIVICS[k].name.to_string()).unwrap_or("—".into()));
+        row("Intelligentsia", format!("{:.0} scholars — War {:.0}% · Research {:.0}%", civ.intel_pool, civ.intel[F_WAR] * 100.0, civ.intel[F_RESEARCH] * 100.0));
+        row("", format!("Phil & Law {:.0}% · Medicine {:.0}%", civ.intel[F_PHILOSOPHY_LAW] * 100.0, civ.intel[F_MEDICINE] * 100.0));
+        if !civ.cities.is_empty() {
+            let avg = |f: usize| civ.cities.iter().map(|&ci| sim.cities[ci as usize].tech_levels[f]).sum::<f32>() / civ.cities.len() as f32;
+            row("City tech (avg)", format!("War {:.1} · Research {:.1} · Phil & Law {:.1} · Medicine {:.1}", avg(F_WAR), avg(F_RESEARCH), avg(F_PHILOSOPHY_LAW), avg(F_MEDICINE)));
+        }
         row("Religion", civ.religion.map(|r| sim.religions[r].name.clone()).unwrap_or("none".into()));
         row("Treasury", format!("{:.0} ({:+.1}/yr)", civ.treasury, civ.gold_income));
         let (w, rich, poor) = sim.civ_wealth(cid);

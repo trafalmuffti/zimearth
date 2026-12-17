@@ -200,10 +200,14 @@ impl Sim {
         let c = &self.cities[ci as usize];
         let civ = &self.civs[c.civ as usize];
         let band = format!("{} (wealth {:.0})", wealth_band(x.w), x.w);
+        // per-city tech levels and the civilization's intelligentsia budget:
+        // events check the knowledge that is *here*, and what the realm funds
+        let lv = c.tech_levels;
+        let intel = civ.intel;
         let backlog = c.backlog > 30.0;
         let drought = c.chains.drought > 0;
         match ev {
-            1 if x.b >= 4 => W::new(1.0, format!("Rich+ city: {}", band)).x(!c.has("Vault"), 2.0, "no vault").x(x.b == 5, 1.5, "Opulent").done(),
+            1 if x.b >= 4 => W::new(1.0, format!("Rich+ city: {}", band)).x(!c.has("Vault"), 2.0, "no vault").x(x.b == 5, 1.5, "Opulent").x(lv[F_WAR] >= 5.0, 0.7, "drilled watch (War level)").done(),
             2 if x.b >= 4 && c.has("Bank") && x.market_econ => W::new(0.6, format!("Rich+ with bank: {}", band)).x(c.stability < 40.0, 2.0, "low stability").done(),
             3 if x.b == 5 && c.resources.iter().filter(|r| r.class() == ResClass::Luxury).count() >= 2 && x.market_econ => W::new(0.6, "Opulent, 2+ luxuries").done(),
             4 if x.unworked && c.chains.gold_rush == 0 => W::new(0.8, "unworked deposit near city").done(),
@@ -214,8 +218,8 @@ impl Sim {
             10 if x.pop > 4.0 => W::new(0.7, "any band (severity by wealth)").x(backlog, 2.5, "maintenance backlog").x(drought, 1.5, "dry season").done(),
             11 if x.b >= 3 && x.routes > 0 => W::new(0.8, format!("Prosperous+ with active route: {}", band)).done(),
             12 if x.b >= 4 && civ.era >= 4 && !self.cities.iter().any(|o| o.on_cooldown(12, self.year)) => W::new(0.4, "Rich+, exploration era").done(),
-            13 if x.b >= 2 && c.has("Market") => W::new(0.4, "Modest+ with market").done(),
-            14 if x.gap_civ || (x.b <= 1 && c.stability < 45.0) => W::new(0.6, "wide internal wealth gap or poor and unstable").x(x.gap_civ, 2.0, "opulent capital vs poor provinces").done(),
+            13 if x.b >= 2 && c.has("Market") => W::new(0.4, "Modest+ with market").x(lv[F_PHILOSOPHY_LAW] >= 5.0, 0.6, "courts deter forgery (Philosophy & Law level)").x(lv[F_PHILOSOPHY_LAW] < 2.0, 1.5, "weak law, easy forgery").done(),
+            14 if x.gap_civ || (x.b <= 1 && c.stability < 45.0) => W::new(0.6, "wide internal wealth gap or poor and unstable").x(x.gap_civ, 2.0, "opulent capital vs poor provinces").x(lv[F_PHILOSOPHY_LAW] >= 5.0, 0.65, "tax courts channel grievances").done(),
             15 if c.river => W::new(0.4, "riverside city").x(c.has("Flood Defenses"), 0.3, "flood defenses").x(self.planet.tiles[self.planet.idx(c.x, c.y).unwrap()].rain > 0.9, 2.0, "heavy rains").done(),
             16 if x.dry && c.chains.drought == 0 => W::new(0.6, "dry climate cell").x(self.planet.tiles[self.planet.idx(c.x, c.y).unwrap()].rain_nudge < -0.05, 3.0, "drying trend (rain nudged down)").done(),
             17 if x.forest > 0.35 && (x.dry || drought) => W::new(0.7, "forest and dry tiles").done(),
@@ -226,31 +230,31 @@ impl Sim {
             22 if x.low_coast && self.planet.sea_level > 0.004 => W::new(1.0, "low coastal city, sea level rising").x(c.has("Seawall"), 0.2, "seawall").done(),
             23 if x.temp < 6.0 || self.planet.season_variability(c.y as usize) > 0.35 => W::new(0.7, "high latitude or strong seasons").x(civ.ability == "Frost-Hardened", 0.3, "frost-hardened people").done(),
             24 if x.fished => W::new(1.2, "overharvested fishery").done(),
-            25 if x.routes >= 2 && c.chains.plague == 0 && (c.coastal || x.routes >= 3) => W::new(0.14, "port or trade hub").x(civ.knows("Antibiotics"), 0.3, "antibiotics known").x(c.pop > 15.0, 1.5, "dense city").done(),
-            26 if c.health < 50.0 && x.pop > 8.0 && c.plague_severity == 0.0 => W::new(0.6, "low health, dense city").done(),
-            27 if (c.has("University") || c.has("Hospital")) && x.b >= 3 => W::new(0.3, "university and Prosperous+ funding").done(),
-            28 if x.industrial && c.river => W::new(0.7, "industrial city on its water source").done(),
-            30 if (x.holy || c.has("Library")) && civ.era >= 1 => W::new(0.3, "holy or scholarly city").x(x.b >= 4, 1.5, "rich city (fraud risk)").done(),
-            33 if c.governor.corruption > 0.25 => W::new(0.5, "corrupt governor").x(x.b >= 4, 2.0, "rich city (more to steal)").done(),
-            34 if civ.era >= 3 && c.has("Library") => W::new(0.25, "literacy threshold").done(),
-            35 if x.b <= 1 && x.rich_nb.is_some() && civ.era >= 2 => W::new(0.8, "Poor city beside a Rich exemplar").done(),
-            36 if c.is_capital && civ.military > 30.0 && c.stability < 40.0 => W::new(0.5, "strong military, unpopular leader").done(),
+            25 if x.routes >= 2 && c.chains.plague == 0 && (c.coastal || x.routes >= 3) => W::new(0.14, "port or trade hub").x(civ.knows("Antibiotics"), 0.3, "antibiotics known").x(c.pop > 15.0, 1.5, "dense city").x(lv[F_MEDICINE] >= 5.0, 0.45, "strong local medicine (Medicine level)").x(intel[F_MEDICINE] >= 0.35, 0.7, "medicine well funded in the intelligentsia budget").done(),
+            26 if c.health < 50.0 && x.pop > 8.0 && c.plague_severity == 0.0 => W::new(0.6, "low health, dense city").x(lv[F_MEDICINE] >= 4.0, 0.5, "local physicians contain outbreaks").done(),
+            27 if (c.has("University") || c.has("Hospital")) && x.b >= 3 => W::new(0.3, "university and Prosperous+ funding").x(lv[F_MEDICINE] >= 4.0, 2.0, "high Medicine level").x(intel[F_MEDICINE] >= 0.30, 1.8, "medicine funded in the intelligentsia budget").x(lv[F_RESEARCH] >= 4.0, 1.4, "high Research level").done(),
+            28 if x.industrial && c.river => W::new(0.7, "industrial city on its water source").x(lv[F_MEDICINE] >= 5.0, 0.5, "sanitation knowledge applied locally").done(),
+            30 if (x.holy || c.has("Library")) && civ.era >= 1 => W::new(0.3, "holy or scholarly city").x(x.b >= 4, 1.5, "rich city (fraud risk)").x(lv[F_MEDICINE] >= 3.0, 1.6, "a real medical tradition draws healers").done(),
+            33 if c.governor.corruption > 0.25 => W::new(0.5, "corrupt governor").x(x.b >= 4, 2.0, "rich city (more to steal)").x(lv[F_PHILOSOPHY_LAW] >= 5.0, 1.6, "courts and auditors expose it").x(lv[F_PHILOSOPHY_LAW] < 2.0, 0.6, "no courts to expose it").done(),
+            34 if civ.era >= 3 && c.has("Library") => W::new(0.25, "literacy threshold").x(lv[F_PHILOSOPHY_LAW] >= 4.0, 1.8, "high Philosophy & Law level").x(intel[F_PHILOSOPHY_LAW] >= 0.30, 1.4, "philosophy & law funded").done(),
+            35 if x.b <= 1 && x.rich_nb.is_some() && civ.era >= 2 => W::new(0.8, "Poor city beside a Rich exemplar").x(lv[F_PHILOSOPHY_LAW] < 2.0, 1.6, "no lawful redress for grievances").x(lv[F_PHILOSOPHY_LAW] >= 5.0, 0.6, "courts channel grievances").done(),
+            36 if c.is_capital && civ.military > 30.0 && c.stability < 40.0 => W::new(0.5, "strong military, unpopular leader").x(intel[F_WAR] >= 0.35, 1.6, "officer-heavy intelligentsia budget").x(lv[F_PHILOSOPHY_LAW] >= 5.0, 0.6, "lawful succession holds").done(),
             37 if x.b >= 3 && c.stability > 70.0 && c.golden_until < self.year => W::new(0.3, "sustained prosperity and stability").done(),
-            38 if x.b >= 4 && civ.cities.len() >= 6 && self.year - civ.founded > 250 => W::new(0.3, "rich, old, large civilization").done(),
+            38 if x.b >= 4 && civ.cities.len() >= 6 && self.year - civ.founded > 250 => W::new(0.3, "rich, old, large civilization").x(intel[F_PHILOSOPHY_LAW] < 0.15, 1.8, "philosophy & law starved in the budget").x(lv[F_PHILOSOPHY_LAW] >= 6.0, 0.5, "living legal tradition resists ossification").done(),
             39 if !c.relic && (x.holy || self.planet.tiles_in_radius(c.x, c.y, 3).iter().any(|&t| self.planet.tiles[t].ruin.is_some() || self.planet.tiles[t].natural_wonder.is_some())) => W::new(0.25, "holy site or ruins nearby").done(),
             40 if c.relic && x.b >= 4 => W::new(0.7, "relic in a Rich+ holy city").done(),
             41 if c.religion.is_some() && civ.religion.is_some() && c.religion == civ.religion && self.religions[c.religion.unwrap()].founder != c.civ && self.cities.iter().filter(|o| o.alive && o.religion == c.religion).count() > 8 => W::new(0.15, "large religion, distant converts").done(),
             42 if c.chains.plague >= 2 || c.famine_years > 0 => W::new(0.6, "after disaster or plague").done(),
-            44 if x.b >= 3 && (c.has("Library") || c.has("Monument")) => W::new(0.35, "Prosperous+ with culture or science").done(),
-            45 if civ.era >= 4 && x.routes > 0 => W::new(0.25, "literacy and trade contact").done(),
-            46 if x.b >= 4 && c.garrison < 5.0 && x.routes > 0 => W::new(0.6, "Rich city with low local defense").done(),
-            47 if x.hostile.is_some() => W::new(0.8, "hostile neighbor").done(),
-            49 if civ.treasury > 50.0 => W::new(0.25, "treasury to pay").x((0..self.civs.len() as u16).any(|o| self.r(c.civ, o).at_war), 3.0, "at war").done(),
-            50 if civ.era <= 4 && self.planet.tiles_in_radius(c.x, c.y, 3).iter().any(|&t| self.planet.tiles[t].ruin.is_some() || self.planet.tiles[t].resource.map(|r| r.kind == ResKind::Iron).unwrap_or(false)) => W::new(0.3, "ruins or deposit nearby").done(),
-            52 if x.industrial => W::new(0.4, "industrial city").x(backlog, 2.0, "maintenance backlog").x(civ.leader.traits[T_ECOLOGY] < 0.3, 1.5, "exploitive leader").done(),
-            54 if (c.wonders.iter().any(|&w| WONDERS[w].name.contains("Observatory")) || x.holy) && civ.era <= 5 => W::new(0.25, "observatory or holy city").done(),
-            57 if x.b >= 3 && self.planet.tiles_in_radius(c.x, c.y, 8).iter().any(|&t| self.planet.tiles[t].ruin.is_some()) => W::new(0.3, "Prosperous+ sponsor near ruins").done(),
-            59 if civ.era >= 7 && x.b >= 4 => W::new(0.25, "advanced tech, Rich+ funding").done(),
+            44 if x.b >= 3 && (c.has("Library") || c.has("Monument")) => W::new(0.35, "Prosperous+ with culture or science").x(lv[F_RESEARCH] >= 4.0, 1.4, "high Research level").x(lv[F_PHILOSOPHY_LAW] >= 4.0, 1.3, "philosophers among the artisans").done(),
+            45 if civ.era >= 4 && x.routes > 0 => W::new(0.25, "literacy and trade contact").x(lv[F_RESEARCH] >= 4.0, 1.6, "researching city, ideas circulate").x(intel[F_RESEARCH] >= 0.35, 1.3, "research funded").done(),
+            46 if x.b >= 4 && c.garrison < 5.0 && x.routes > 0 => W::new(0.6, "Rich city with low local defense").x(lv[F_WAR] >= 5.0, 0.5, "local War level deters raiders").done(),
+            47 if x.hostile.is_some() => W::new(0.8, "hostile neighbor").x(intel[F_WAR] >= 0.35, 1.4, "war-funded intelligentsia, hair-trigger officers").x(lv[F_PHILOSOPHY_LAW] >= 6.0, 0.7, "border law and diplomacy").done(),
+            49 if civ.treasury > 50.0 => W::new(0.25, "treasury to pay").x((0..self.civs.len() as u16).any(|o| self.r(c.civ, o).at_war), 3.0, "at war").x(intel[F_WAR] >= 0.30, 1.5, "war funded: officers know where to hire").done(),
+            50 if civ.era <= 4 && self.planet.tiles_in_radius(c.x, c.y, 3).iter().any(|&t| self.planet.tiles[t].ruin.is_some() || self.planet.tiles[t].resource.map(|r| r.kind == ResKind::Iron).unwrap_or(false)) => W::new(0.3, "ruins or deposit nearby").x(intel[F_WAR] >= 0.30, 1.5, "war funded: the cache is recognised and claimed").done(),
+            52 if x.industrial => W::new(0.4, "industrial city").x(backlog, 2.0, "maintenance backlog").x(civ.leader.traits[T_ECOLOGY] < 0.3, 1.5, "exploitive leader").x(lv[F_PHILOSOPHY_LAW] >= 5.0, 0.6, "safety law enforced").done(),
+            54 if (c.wonders.iter().any(|&w| WONDERS[w].name.contains("Observatory")) || x.holy) && civ.era <= 5 => W::new(0.25, "observatory or holy city").x(lv[F_RESEARCH] >= 3.0, 1.6, "local astronomers on hand").done(),
+            57 if x.b >= 3 && self.planet.tiles_in_radius(c.x, c.y, 8).iter().any(|&t| self.planet.tiles[t].ruin.is_some()) => W::new(0.3, "Prosperous+ sponsor near ruins").x(lv[F_RESEARCH] >= 4.0, 1.5, "scholars to mount the expedition").done(),
+            59 if civ.era >= 7 && x.b >= 4 => W::new(0.25, "advanced tech, Rich+ funding").x(lv[F_RESEARCH] >= 7.0, 1.7, "frontier Research level: projects outrun safeguards").x(intel[F_RESEARCH] >= 0.35, 1.4, "research heavily funded").done(),
             _ => None,
         }
     }
@@ -695,7 +699,10 @@ impl Sim {
             25 => {
                 self.cities[cu].chains.plague = 1;
                 self.cities[cu].chains.stage_year = year;
-                self.cities[cu].plague_severity = 0.5 * sev;
+                // local Medicine level and the Medicine budget share blunt
+                // the first severity before the chain even starts
+                let med_factor = (1.0 - self.cities[cu].tech_levels[F_MEDICINE] * 0.06 - self.civs[cv].intel[F_MEDICINE] * 0.30).clamp(0.35, 1.0);
+                self.cities[cu].plague_severity = 0.5 * sev * med_factor;
                 let quarantine = t[T_GREED] < 0.5 || comp > 0.6;
                 if quarantine {
                     for r in self.routes.iter_mut() {
@@ -1091,10 +1098,13 @@ impl Sim {
                     self.cities[ci].chains.plague = 2;
                     self.cities[ci].chains.stage_year = year;
                     let (s_, cf) = self.pattern_b(cu, 1.0, sev);
-                    let med = if self.civs[civ_id as usize].knows("Sanitation") { 0.5 } else { 1.0 };
+                    // knowing Sanitation helps; having Medicine *here* — a
+                    // high local level and a funded budget share — helps more
+                    let med = (if self.civs[civ_id as usize].knows("Sanitation") { 0.5 } else { 1.0 })
+                        * (1.0 - self.cities[ci].tech_levels[F_MEDICINE] * 0.05 - self.civs[civ_id as usize].intel[F_MEDICINE] * 0.25).clamp(0.3, 1.0);
                     let loss = (self.cities[ci].pop * 0.12 * s_ * med).min(self.cities[ci].pop * 0.4);
                     self.cities[ci].pop -= loss;
-                    self.cities[ci].plague_severity = 0.7;
+                    self.cities[ci].plague_severity = 0.7 * med;
                     // spread along routes
                     let partners: Vec<u32> = self.routes.iter().filter(|r| r.alive && r.raided_until <= year && (r.a == cu || r.b == cu)).map(|r| if r.a == cu { r.b } else { r.a }).collect();
                     let mut spread = Vec::new();
@@ -1103,7 +1113,8 @@ impl Sim {
                         if pc.chains.plague == 0 && self.rng.gen_bool(0.3) {
                             pc.chains.plague = 1;
                             pc.chains.stage_year = year;
-                            pc.plague_severity = 0.4;
+                            // the receiving city's own Medicine decides how hard it lands
+                            pc.plague_severity = 0.4 * (1.0 - pc.tech_levels[F_MEDICINE] * 0.06).clamp(0.4, 1.0);
                             spread.push(pc.name.clone());
                         }
                     }

@@ -91,6 +91,63 @@ pub fn tech_index(name: &str) -> usize {
         .unwrap_or_else(|| panic!("unknown tech {name}"))
 }
 
+// ---------------------------------------------------------------------------
+// Knowledge fields: the four domains a civilization's intelligentsia works in.
+// Every technology belongs to exactly one field; civics all belong to
+// Philosophy & Law. A civilization knows a technology everywhere at once, but
+// a *city* only benefits from it once its local tech level in that field has
+// caught up — and how fast it catches up is set by the intelligentsia budget.
+pub const F_WAR: usize = 0;
+pub const F_RESEARCH: usize = 1;
+pub const F_PHILOSOPHY_LAW: usize = 2;
+pub const F_MEDICINE: usize = 3;
+pub const FIELD_COUNT: usize = 4;
+
+pub const FIELD_NAMES: [&str; FIELD_COUNT] = ["War", "Research", "Philosophy & Law", "Medicine"];
+
+pub fn tech_field(name: &str) -> usize {
+    match name {
+        // War: metals, fortification, military logistics and weapons
+        "Mining" | "Bronze Working" | "Masonry" | "Iron Working" | "Horseback Riding" | "Steel" | "Gunpowder"
+        | "Railroads" | "Combustion" | "Flight" | "Nuclear Fission" => F_WAR,
+        // Medicine: food storage, water, sanitation and the healing sciences
+        "Pottery" | "Animal Husbandry" | "Irrigation" | "Sanitation" | "Antibiotics" | "Genetics"
+        | "Ecological Engineering" => F_MEDICINE,
+        // Philosophy & Law: writing, money, institutions and how people live together
+        "Writing" | "Currency" | "Feudal Farming" | "Printing" | "Banking" | "Arcologies" => F_PHILOSOPHY_LAW,
+        // Research: everything else — inquiry, engineering and exploration
+        _ => F_RESEARCH,
+    }
+}
+
+/// How many tree entries feed each field (used to normalise ceilings to 0–10).
+/// Philosophy & Law also counts every civic.
+pub fn field_total(field: usize) -> f32 {
+    let techs = TECHS.iter().filter(|t| tech_field(t.name) == field).count() as f32;
+    if field == F_PHILOSOPHY_LAW {
+        techs + CIVICS.len() as f32
+    } else {
+        techs
+    }
+}
+
+/// A starting intelligentsia budget (shares summing to 1) shaped by the leader:
+/// aggressive rulers fund war, curious ones research, and so on.
+pub fn default_intel(traits: &[f32; 8]) -> [f32; FIELD_COUNT] {
+    let raw = [
+        0.12 + traits[T_AGGRESSION] * 0.35,
+        0.12 + traits[T_CURIOSITY] * 0.35,
+        0.16 + traits[T_LOYALTY] * 0.15 + (1.0 - traits[T_AGGRESSION]) * 0.10,
+        0.16 + traits[T_ECOLOGY] * 0.12 + (1.0 - traits[T_AGGRESSION]) * 0.08,
+    ];
+    let sum: f32 = raw.iter().sum();
+    let mut out = [0.0; FIELD_COUNT];
+    for k in 0..FIELD_COUNT {
+        out[k] = raw[k] / sum;
+    }
+    out
+}
+
 pub struct CivicDef {
     pub name: &'static str,
     pub era: usize,
@@ -251,6 +308,15 @@ pub struct Civ {
     pub research_progress: f32,
     pub civic_research: Option<usize>,
     pub civic_progress: f32,
+    /// Intelligentsia budget: the share of this civilization's educated class
+    /// (scholars, officers, jurists, physicians…) assigned to each knowledge
+    /// field, indexed by F_WAR / F_RESEARCH / F_PHILOSOPHY_LAW / F_MEDICINE.
+    /// Shares sum to 1. The AI rebalances them as circumstances change.
+    pub intel: [f32; FIELD_COUNT],
+    /// Size of the intelligentsia itself, in abstract scholars per year,
+    /// recomputed from population and education buildings. A large pool with
+    /// a small share can still out-teach a small pool with a large share.
+    pub intel_pool: f32,
     pub eureka: Vec<bool>,
     pub era: usize,
     pub government: usize,
@@ -289,6 +355,29 @@ impl Civ {
     }
     pub fn gov(&self) -> &'static GovDef {
         &GOVS[self.government]
+    }
+    /// The highest tech level (0–10) in a field that this civilization's
+    /// knowledge could support in a city: the fraction of the field's tree
+    /// (techs, plus civics for Philosophy & Law) it has actually mastered.
+    pub fn field_ceiling(&self, field: usize) -> f32 {
+        let mut known = TECHS
+            .iter()
+            .filter(|t| tech_field(t.name) == field)
+            .filter(|t| self.known_tech[tech_index(t.name)])
+            .count() as f32;
+        if field == F_PHILOSOPHY_LAW {
+            known += self.known_civic.iter().filter(|k| **k).count() as f32;
+        }
+        10.0 * known / field_total(field).max(1.0)
+    }
+    /// Output multiplier from the intelligentsia budget for a field.
+    /// An even 25% share is neutral (×1.0); starving a field halves its
+    /// output, concentrating half the intelligentsia in it doubles it.
+    pub fn intel_factor(&self, field: usize) -> f32 {
+        0.5 + 2.0 * self.intel[field]
+    }
+    pub fn intel_share(&self, field: usize) -> f32 {
+        self.intel[field]
     }
     pub fn military_tier(&self) -> f32 {
         let mut t = 1.0;

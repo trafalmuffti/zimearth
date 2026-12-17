@@ -234,6 +234,7 @@ impl Sim {
             self.leader_life(cid);
             if year % 10 == c as i32 % 10 {
                 self.choose_strategy(cid);
+                self.rebalance_intel(cid);
                 self.consider_government(cid);
             }
             self.city_builds(cid);
@@ -268,7 +269,9 @@ impl Sim {
                 .filter(|&k| TECHS[k].prereq.iter().all(|p| civ.known_tech[tech_index(p)]))
                 .filter(|&k| !TECHS[k].needs_coast || coastal)
                 .collect();
-            if let Some(&k) = avail.iter().min_by_key(|&&k| (TECHS[k].era * 10) as i32 - if civ.eureka[k] { 5 } else { 0 } + self.rng.gen_range(0..4)) {
+            // funded fields are researched first: the intelligentsia budget
+            // steers the choice of what to study, not just how fast
+            if let Some(&k) = avail.iter().min_by_key(|&&k| (TECHS[k].era * 10) as i32 - if civ.eureka[k] { 5 } else { 0 } - (civ.intel[tech_field(TECHS[k].name)] * 10.0) as i32 + self.rng.gen_range(0..4)) {
                 self.civs[c].research = Some(k);
             }
         }
@@ -283,7 +286,7 @@ impl Sim {
                 .filter(|&o| o != c && self.civs[o].alive && self.civs[o].known_tech[k] && self.rel[c * MAX_CIVS + o].met)
                 .count() as f32;
             cost *= 1.0 / (1.0 + knowers * 0.18);
-            self.civs[c].research_progress += sci * (0.85 + curiosity * 0.3);
+            self.civs[c].research_progress += sci * (0.85 + curiosity * 0.3) * self.civs[c].intel_factor(F_RESEARCH);
             if self.civs[c].research_progress >= cost {
                 self.civs[c].research_progress -= cost;
                 self.civs[c].known_tech[k] = true;
@@ -306,7 +309,9 @@ impl Sim {
         }
         if let Some(k) = self.civs[c].civic_research {
             let cost = 25.0 * (1.0 + CIVICS[k].era as f32 * 1.2).powf(1.7);
-            self.civs[c].civic_progress += cul;
+            // civics are the Philosophy & Law field's work: its budget share
+            // sets how fast law and philosophy actually advance
+            self.civs[c].civic_progress += cul * self.civs[c].intel_factor(F_PHILOSOPHY_LAW);
             if self.civs[c].civic_progress >= cost {
                 self.civs[c].civic_progress -= cost;
                 self.civs[c].known_civic[k] = true;
@@ -519,6 +524,54 @@ impl Sim {
         self.civs[c].strategy = best;
     }
 
+    /// Every decade the intelligentsia budget is re-argued. War scares and
+    /// wars fund War; plagues and sickly cities fund Medicine; unrest funds
+    /// Philosophy & Law; a Research strategy and a curious leader fund
+    /// Research. The budget moves halfway toward the new target, so a
+    /// civilization's priorities have inertia rather than whiplash.
+    fn rebalance_intel(&mut self, cid: u16) {
+        let c = cid as usize;
+        let civ = &self.civs[c];
+        let t = civ.leader.traits;
+        let at_war = (0..self.civs.len()).any(|o| self.rel[c * MAX_CIVS + o].at_war);
+        let hostile = (0..self.civs.len()).filter(|&o| self.rel[c * MAX_CIVS + o].met && self.rel[c * MAX_CIVS + o].score < -25.0).count() as f32;
+        let cities = &civ.cities;
+        let mean = |f: &dyn Fn(&City) -> f32| -> f32 {
+            if cities.is_empty() {
+                0.0
+            } else {
+                cities.iter().map(|&ci| f(&self.cities[ci as usize])).sum::<f32>() / cities.len() as f32
+            }
+        };
+        let plague = cities.iter().any(|&ci| self.cities[ci as usize].plague_severity > 0.0 || self.cities[ci as usize].chains.plague > 0);
+        let health = mean(&|city| city.health);
+        let unrest = mean(&|city| city.unrest);
+        let mut raw = [
+            0.12 + t[T_AGGRESSION] * 0.30 + if at_war { 0.35 } else { 0.0 } + hostile * 0.05,
+            0.12 + t[T_CURIOSITY] * 0.32 + if civ.strategy == Strategy::Research { 0.25 } else { 0.0 },
+            0.14 + unrest * 0.004 + if civ.strategy == Strategy::Consolidate { 0.12 } else { 0.0 },
+            0.14 + if plague { 0.35 } else { 0.0 } + if health < 55.0 { 0.20 } else { 0.0 } + t[T_ECOLOGY] * 0.08,
+        ];
+        if civ.minor {
+            match civ.minor_kind {
+                "militaristic" => raw[F_WAR] += 0.35,
+                "scientific" => raw[F_RESEARCH] += 0.35,
+                "cultural" | "religious" => raw[F_PHILOSOPHY_LAW] += 0.30,
+                _ => {}
+            }
+        }
+        let sum: f32 = raw.iter().sum();
+        let mut next = [0.0f32; FIELD_COUNT];
+        let mut nsum = 0.0f32;
+        for f in 0..FIELD_COUNT {
+            next[f] = (self.civs[c].intel[f] + raw[f] / sum) * 0.5;
+            nsum += next[f];
+        }
+        for f in 0..FIELD_COUNT {
+            self.civs[c].intel[f] = next[f] / nsum;
+        }
+    }
+
     fn consider_government(&mut self, cid: u16) {
         let c = cid as usize;
         let civ = &self.civs[c];
@@ -621,7 +674,9 @@ impl Sim {
                         owner: Some(cid),
                         x: city.x as f32,
                         y: city.y as f32,
-                        strength: 5.0 * tier * disc,
+                        // armies raised here use this city's War level and
+                        // the realm's War share of the intelligentsia
+                        strength: 5.0 * tier * disc * (0.8 + city.tech_levels[F_WAR] * 0.04) * (0.85 + self.civs[c].intel[F_WAR] * 0.6),
                         target: None,
                         enemy: None,
                         alive: true,
@@ -1189,6 +1244,12 @@ impl Sim {
         self.civs[to as usize].cities.push(ci);
         let was_capital = self.cities[ci as usize].is_capital;
         self.cities[ci as usize].civ = to;
+        // a captured city keeps its books and workshops, but conquest
+        // scatters part of its intelligentsia: every tech level drops, and
+        // it must climb toward the *new* realm's ceilings from there
+        for lv in self.cities[ci as usize].tech_levels.iter_mut() {
+            *lv *= 0.7;
+        }
         self.cities[ci as usize].is_capital = false;
         self.cities[ci as usize].build = None;
         self.cities[ci as usize].build_progress = 0.0;

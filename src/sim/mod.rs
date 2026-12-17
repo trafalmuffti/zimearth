@@ -518,6 +518,12 @@ impl Sim {
         } else {
             ""
         };
+        // a successor state inherits its parent's intelligentsia budget;
+        // a new people gets one shaped by its first leader's traits
+        let intel_budget = match parent {
+            Some(p) => self.civs[p as usize].intel,
+            None => default_intel(&leader.traits),
+        };
         let civ = Civ {
             id,
             name,
@@ -542,6 +548,8 @@ impl Sim {
             research_progress: 0.0,
             civic_research: None,
             civic_progress: 0.0,
+            intel: intel_budget,
+            intel_pool: 0.0,
             eureka: vec![false; TECHS.len()],
             era,
             government: 0,
@@ -621,6 +629,18 @@ impl Sim {
             wealth_parts: [0.0; 6],
             wealth_hist: Vec::new(),
             yields: Yields::default(),
+            // a new city starts partway toward its civilization's ceilings:
+            // the capital, where the intelligentsia actually lives, starts
+            // closest; a fresh frontier town starts well behind
+            tech_levels: {
+                let civ_ref = &self.civs[civ as usize];
+                let f = if capital { 0.6 } else { 0.35 };
+                let mut lv = [0.0; 4];
+                for k in 0..4 {
+                    lv[k] = civ_ref.field_ceiling(k) * f;
+                }
+                lv
+            },
             culture: 0.0,
             faith_acc: 0.0,
             religion: self.civs[civ as usize].religion,
@@ -826,9 +846,61 @@ impl Sim {
     fn update_cities(&mut self) {
         let year = self.year;
         let n = self.cities.len();
+        // intelligentsia pool per civilization: population educated by its
+        // libraries, universities, temples and laboratories
+        for c in 0..self.civs.len() {
+            if !self.civs[c].alive {
+                continue;
+            }
+            let mut pool = 0.0f32;
+            for &ci in &self.civs[c].cities.clone() {
+                let city = &self.cities[ci as usize];
+                pool += city.pop * 0.03
+                    + if city.has("Library") { 2.0 } else { 0.0 }
+                    + if city.has("University") { 4.0 } else { 0.0 }
+                    + if city.has("Research Lab") { 6.0 } else { 0.0 }
+                    + if city.has("Temple") { 1.0 } else { 0.0 }
+                    + if city.has("Monument") { 0.5 } else { 0.0 }
+                    + if city.has("Hospital") { 2.0 } else { 0.0 };
+            }
+            self.civs[c].intel_pool = pool;
+        }
         for ci in 0..n {
             if !self.cities[ci].alive {
                 continue;
+            }
+            // per-city technology levels climb toward the civilization's
+            // field ceilings; the climb is faster where the intelligentsia
+            // budget, the intelligentsia itself, and local buildings point
+            {
+                let civ_id = self.cities[ci].civ as usize;
+                let civ = &self.civs[civ_id];
+                let city = &self.cities[ci];
+                // a bigger intelligentsia teaches faster, with diminishing returns
+                let pool_factor = (civ.intel_pool / civ.cities.len().max(1) as f32 / 10.0).clamp(0.0, 0.05);
+                let mut targets = [0.0f32; 4];
+                let mut rates = [0.0f32; 4];
+                for f in 0..4 {
+                    targets[f] = (civ.field_ceiling(f) + city.local_tech_bonus(f)).min(10.0);
+                    let spec_match = matches!(
+                        (f, city.spec),
+                        (F_WAR, Spec::Fortress)
+                            | (F_RESEARCH, Spec::Scholarly)
+                            | (F_PHILOSOPHY_LAW, Spec::Holy)
+                            | (F_MEDICINE, Spec::Resort)
+                    );
+                    rates[f] = 0.025
+                        + civ.intel[f] * 0.11
+                        + pool_factor
+                        + if city.is_capital { 0.02 } else { 0.0 }
+                        + if spec_match { 0.02 } else { 0.0 };
+                }
+                let city = &mut self.cities[ci];
+                for f in 0..4 {
+                    let lv = city.tech_levels[f];
+                    let rate = if targets[f] >= lv { rates[f] } else { 0.015 };
+                    city.tech_levels[f] = (lv + (targets[f] - lv) * rate).clamp(0.0, 10.0);
+                }
             }
             if year % 3 == ci as i32 % 3 {
                 self.update_catchment(ci as u32);
@@ -941,6 +1013,9 @@ impl Sim {
             gold += city.trade_income;
             gold *= gov.tax;
             sci *= gov.science;
+            // local tech levels: knowledge only pays where it has actually arrived
+            sci *= 1.0 + city.tech_levels[F_RESEARCH] * 0.04;
+            cul *= 1.0 + city.tech_levels[F_PHILOSOPHY_LAW] * 0.025;
             fai *= gov.faith;
             let corrupt = city.governor.corruption * (gov.corruption + 0.05) * 2.0;
             let diverted = gold * corrupt.min(0.4);
@@ -1041,6 +1116,8 @@ impl Sim {
             health -= city.plague_severity * 40.0;
             let i = (city.y as usize) * self.planet.w + city.x as usize;
             health -= self.planet.tiles[i].pollution * 30.0;
+            // local Medicine level: physicians, sanitation and stored knowledge on site
+            health += city.tech_levels[F_MEDICINE] * 2.0;
             city.health = health.clamp(0.0, 100.0);
             // culture, faith and border radius
             city.culture += cul;
@@ -1050,7 +1127,12 @@ impl Sim {
             // build queue progress
             city.build_progress += prod;
             city.siege = (city.siege - 0.5).max(0.0);
-            city.plague_severity = (city.plague_severity - 0.08).max(0.0);
+            // medicine burns a plague out faster: local level plus the
+            // civilization's Medicine share of the intelligentsia budget
+            let med_burn = 0.08
+                + city.tech_levels[F_MEDICINE] * 0.008
+                + self.civs[civ_id as usize].intel[F_MEDICINE] * 0.04;
+            city.plague_severity = (city.plague_severity - med_burn).max(0.0);
             city.unrest = (city.unrest * 0.9).max(0.0);
             if year % 1 == 0 {
                 city.pop_history.push(city.pop);
@@ -1096,7 +1178,9 @@ impl Sim {
                 if short {
                     city.backlog += 3.0 + upkeep * 0.1;
                 } else {
-                    city.backlog = (city.backlog - 2.0 * competence - 0.5).max(0.0);
+                    // jurists, clerks and administrators (Philosophy & Law
+                    // level) work the maintenance backlog down faster
+                    city.backlog = (city.backlog - 2.0 * competence - 0.5 - city.tech_levels[F_PHILOSOPHY_LAW] * 0.15).max(0.0);
                 }
                 city.backlog += (1.0 - competence) * 0.4;
             }
@@ -1171,6 +1255,9 @@ impl Sim {
             if civ_id < self.civs.len() && civ.ability == "Ancestor Keepers" {
                 st += 3.0;
             }
+            // functioning courts and administration steady a city; their
+            // absence (a near-zero Philosophy & Law level) drags it down
+            st += (city.tech_levels[F_PHILOSOPHY_LAW] - 2.5) * 0.9;
             let stability = st.clamp(0.0, 100.0);
             // ---- wealth (design doc 5.3)
             let share = treasury.max(0.0) * city.pop / civ_pop[civ_id].max(1.0);
